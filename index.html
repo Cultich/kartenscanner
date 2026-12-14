@@ -77,6 +77,11 @@ label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
       <option value="spar">Sparsam: Haiku liest, unsichere Karten prüft Sonnet</option>
       <option value="genau">Genau: jede Karte mit Sonnet (ca. 20-mal teurer)</option>
     </select></label>
+    <label>Kameraauflösung<select id="res">
+      <option value="1280">Normal (1280 × 960)</option>
+      <option value="960">Niedrig (960 × 720) – wenn die Vorschau ruckelt</option>
+    </select></label>
+    <p class="small mut" id="diag"></p>
     <label>Karten pro Box<input id="boxSize" type="number" min="1" inputmode="numeric" placeholder="100"></label>
     <div class="acts"><button class="pri" id="saveKey">Speichern</button><button id="cancelSetup">Abbrechen</button></div>
   </section>
@@ -306,13 +311,13 @@ function sharp(src,w0,h0){const W=120,H=Math.max(1,Math.round(W*h0/w0));shc.widt
   let s=0,s2=0,n=0;for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;const l=4*g[i]-g[i-1]-g[i+1]-g[i-W]-g[i+W];s+=l;s2+=l*l;n++}
   const m=s/n;return s2/n-m*m}
 let tickN=0,stream=null,track=null,loopOn=false,prev=null,stillSince=0,armed=true,lastCap=null,emptySigs=[],actx=null,torchOn=false,best=null;
-const STILL=5,HOLD=400,NEU=14,STEP=120;   // ruhig unter 5, 0,4 s ruhig = Aufnahme, neue Karte wenn Bild um mehr als 14 vom letzten Foto abweicht
+const STILL=5,HOLD=400,NEU=14,STEP=140;   // ruhig unter 5, 0,4 s ruhig = Aufnahme, neue Karte wenn Bild um mehr als 14 vom letzten Foto abweicht
 const bestC=document.createElement('canvas');
 function beep(f=1320){try{actx=actx||new AudioContext();const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=f;g.gain.setValueAtTime(.25,actx.currentTime);g.gain.exponentialRampToValueAtTime(.001,actx.currentTime+.18);o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+.2)}catch(e){}}
 async function startCam(){
   if(!window.isSecureContext||!navigator.mediaDevices){toast('Kamera nur über https verfügbar – siehe Anleitung.');return}
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:960},frameRate:{ideal:30}}});
+    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:+LS.get('res',1280)},height:{ideal:Math.round(+LS.get('res',1280)*3/4)},frameRate:{ideal:30}}});
     const v=$('v');v.srcObject=stream;await v.play();track=stream.getVideoTracks()[0];
     try{const cap=track.getCapabilities?track.getCapabilities():{};if(cap.torch)$('torch').classList.remove('hide');if(cap.focusMode&&cap.focusMode.includes('continuous'))await track.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
     try{await navigator.wakeLock.request('screen')}catch(e){}
@@ -320,26 +325,43 @@ async function startCam(){
     $('start').textContent='Kamera stoppen';beep(880);loopOn=true;prev=null;armed=true;tick();
   }catch(e){toast('Kamera nicht freigegeben: '+(e.message||e.name))}
 }
-function stopCam(){loopOn=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('camoff').classList.remove('hide');$('badge').classList.add('hide');$('sess').classList.add('hide');$('snap').disabled=true;$('start').textContent='Kamera starten'}
+function stopCam(){loopOn=false;countFrames.on=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('camoff').classList.remove('hide');$('badge').classList.add('hide');$('sess').classList.add('hide');$('snap').disabled=true;$('start').textContent='Kamera starten'}
 let lastT=0;
 // Kamerabild nur EINMAL pro Durchlauf in kleiner Größe auslesen; daraus Bewegung und Schärfe berechnen
 const GW=120,gc=document.createElement('canvas'),gx=gc.getContext('2d',{willReadFrequently:true});
-function grab(v){const w=v.videoWidth||4,h=v.videoHeight||3,GH=Math.max(1,Math.round(GW*h/w));if(gc.width!==GW||gc.height!==GH){gc.width=GW;gc.height=GH}
-  gx.drawImage(v,0,0,GW,GH);const d=gx.getImageData(0,0,GW,GH).data,g=new Float32Array(GW*GH);for(let i=0;i<g.length;i++)g[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
+// Kamerabild verkleinern. Drei Wege, die je nach Handy unterschiedlich schnell sind; die App misst die ersten Bilder und nimmt den schnellsten.
+// (Ein großes Kamerabild in den Hauptspeicher zu kopieren ließ auf manchen Handys die Vorschau ruckeln.)
+const gcG=document.createElement('canvas'),gxG=gcG.getContext('2d');   // auf der Grafikkarte verkleinern, nur das kleine Bild auslesen
+const GM={ways:['gpu','bitmap','cpu'],t:{gpu:[],bitmap:[],cpu:[]},pick:null};
+function grabWay(){if(GM.pick)return GM.pick;const w=GM.ways.find(k=>GM.t[k].length<6&&!(k==='bitmap'&&!window.createImageBitmap));if(w)return w;
+  const med=k=>{const a=[...GM.t[k]].sort((x,y)=>x-y);return a.length?a[a.length>>1]:1e9};GM.pick=GM.ways.reduce((a,k)=>med(k)<med(a)?k:a,'cpu');return GM.pick}
+async function grab(v){const w=v.videoWidth||4,h=v.videoHeight||3,GH=Math.max(1,Math.round(GW*h/w));if(gc.width!==GW||gc.height!==GH){gc.width=GW;gc.height=GH;gcG.width=GW;gcG.height=GH}
+  const way=grabWay(),t0=performance.now();let d;
+  try{
+    if(way==='bitmap'){const bm=await createImageBitmap(v,{resizeWidth:GW,resizeHeight:GH,resizeQuality:'low'});gx.drawImage(bm,0,0);bm.close();d=gx.getImageData(0,0,GW,GH).data}
+    else if(way==='gpu'){gxG.drawImage(v,0,0,GW,GH);d=gxG.getImageData(0,0,GW,GH).data}
+    else{gx.drawImage(v,0,0,GW,GH);d=gx.getImageData(0,0,GW,GH).data}
+  }catch(e){GM.ways=GM.ways.filter(k=>k!==way);if(GM.pick===way)GM.pick=null;gx.drawImage(v,0,0,GW,GH);d=gx.getImageData(0,0,GW,GH).data}
+  if(!GM.pick&&GM.t[way])GM.t[way].push(performance.now()-t0);
+  const g=new Float32Array(GW*GH);for(let i=0;i<g.length;i++)g[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
   const sg=new Float32Array(SW*SH),n=new Uint16Array(SW*SH);for(let y=0;y<GH;y++){const cy=Math.min(SH-1,(y*SH/GH)|0);for(let x=0;x<GW;x++){const k=cy*SW+Math.min(SW-1,(x*SW/GW)|0);sg[k]+=g[y*GW+x];n[k]++}}
   const sigv=new Uint8Array(SW*SH);for(let i=0;i<sigv.length;i++)sigv[i]=n[i]?sg[i]/n[i]:0;
   return {g,W:GW,H:GH,sig:sigv}}
 function sharpOf(f){const {g,W,H}=f;let s=0,s2=0,n=0;for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;const l=4*g[i]-g[i-1]-g[i+1]-g[i-W]-g[i+W];s+=l;s2+=l*l;n++}const m=s/n;return s2/n-m*m}
-let fpsN=0,fpsT=0,fps=0;const cardFracs=[];
+let fpsN=0,fpsT=0,fps=0,grabbing=false,lastMoving=true;const cardFracs=[];
+// echte Bildrate der Kamera messen (nur zur Anzeige)
+function countFrames(){const v=$('v');if(!v.requestVideoFrameCallback)return;const f=()=>{if(!loopOn)return;fpsN++;const t=performance.now();if(t-fpsT>2000){fps=Math.round(fpsN*1000/(t-fpsT));fpsN=0;fpsT=t}v.requestVideoFrameCallback(f)};v.requestVideoFrameCallback(f)}
 function tick(now){
   if(!loopOn)return;requestAnimationFrame(tick);
-  if(!now||now-lastT<STEP)return;
+  if(!now||now-lastT<((!armed&&!lastMoving)?280:STEP)||grabbing)return;   // Karte liegt schon fotografiert: seltener prüfen, spart Rechenleistung
   const v=$('v');if(v.readyState<2)return;
   // nur auswerten, wenn die Kamera ein neues Bild geliefert hat
   if(v.currentTime===tick.vt)return;tick.vt=v.currentTime;lastT=now;
-  fpsN++;if(now-fpsT>2000){fps=Math.round(fpsN*1000/(now-fpsT));fpsN=0;fpsT=now}
-  const fr=grab(v),g=fr.sig;
-  const dPrev=prev?diff(g,prev):0;const moving=!prev||dPrev>=STILL;prev=g;
+  if(!countFrames.on){countFrames.on=true;countFrames()}
+  grabbing=true;grab(v).then(fr=>{grabbing=false;if(loopOn)analyse(fr,performance.now(),v)},()=>{grabbing=false})}
+function analyse(fr,now,v){
+  const g=fr.sig;
+  const dPrev=prev?diff(g,prev):0;const moving=!prev||dPrev>=STILL;prev=g;lastMoving=moving;
   // Neue Karte = Bild weicht deutlich vom letzten Foto ab (auch wenn die Karte langsam reinrutscht).
   // Die gleiche Karte zweimal hintereinander: dazwischen war das Fach leer oder verdeckt -> ebenfalls deutlich anders.
   const dCap=diffN(g,lastCap);if(dCap>NEU)armed=true;
@@ -582,10 +604,10 @@ $('wipe').onclick=async()=>{const b=$('wipe');
 $('start').onclick=()=>{if(stream)stopCam();else{if(!LS.get('apiKey','')){showSetup();return}startCam()}};
 $('snap').onclick=()=>{if(stream)capture(null,null)};
 $('torch').onclick=async()=>{try{torchOn=!torchOn;await track.applyConstraints({advanced:[{torch:torchOn}]})}catch(e){toast('Licht nicht verfügbar')}};
-function showSetup(){$('setup').classList.remove('hide');$('scanner').classList.add('hide');$('key').value=LS.get('apiKey','');$('mode').value=LS.get('mode','spar');$('boxSize').value=LS.get('boxSize',100)}
+function showSetup(){$('setup').classList.remove('hide');$('scanner').classList.add('hide');$('key').value=LS.get('apiKey','');$('mode').value=LS.get('mode','spar');$('boxSize').value=LS.get('boxSize',100);$('res').value=LS.get('res','1280');{const m=GM.pick?GM.t[GM.pick]:[];const ms=m.length?Math.round([...m].sort((a,b)=>a-b)[m.length>>1]):null;$('diag').textContent=fps?`Technik: Kamera liefert ${fps} Bilder/s · Auswertung „${GM.pick||'wird gemessen'}“${ms!=null?' · '+ms+' ms pro Bild':''}`:''}}
 $('cfg').onclick=showSetup;
 $('cancelSetup').onclick=()=>{$('setup').classList.add('hide');$('scanner').classList.remove('hide')};
-$('saveKey').onclick=()=>{const k=$('key').value.trim();if(!k.startsWith('sk-')){toast('Der Schlüssel beginnt mit „sk-“');return}LS.set('apiKey',k);LS.set('mode',$('mode').value);{const n=parseInt($('boxSize').value);if(n>0)LS.set('boxSize',n)}renderBox();$('setup').classList.add('hide');$('scanner').classList.remove('hide');toast('Gespeichert')};
+$('saveKey').onclick=()=>{const k=$('key').value.trim();if(!k.startsWith('sk-')){toast('Der Schlüssel beginnt mit „sk-“');return}LS.set('apiKey',k);LS.set('mode',$('mode').value);if(LS.get('res','1280')!==$('res').value){LS.set('res',$('res').value);if(stream){stopCam();toast('Kamera neu starten')}}{const n=parseInt($('boxSize').value);if(n>0)LS.set('boxSize',n)}renderBox();$('setup').classList.add('hide');$('scanner').classList.remove('hide');toast('Gespeichert')};
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));['tRecent','tSets','tAll','tBackup'].forEach(id=>$(id).classList.toggle('hide',id!==b.dataset.t));if(b.dataset.t!=='tRecent')renderAll();if(b.dataset.t==='tSets')renderSets()});
 $('q').addEventListener('input',renderAll);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeEd();$('lb').classList.remove('on')}});
