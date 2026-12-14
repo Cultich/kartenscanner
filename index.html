@@ -279,8 +279,8 @@ function renderRecent(){if(rrPending)return;rrPending=true;requestAnimationFrame
 function renderRecentNow(){
   $('recent').innerHTML=recent.length?recent.slice(0,30).map(s=>{
     const c=s.key&&inv.get(s.key);
-    const st=s.check?'wird nachgeprüft …':{wait:'wartet …',run:'wird erkannt …',ok:'',chk:'prüfen',leer:'keine Karte',err:'Fehler'}[s.status];
-    return `<button class="it" data-s="${esc(s.id)}"><img src="${esc(s.url)}" alt="" decoding="async"><span><span class="n">${esc(c?c.name:(s.status==='err'?(s.err||'Fehler'):'…'))}</span><br>${s.nr?`<span class="m"><b>${esc(ort(s))}</b></span><br>`:''}<span class="m">${c&&c.seltenheit?`<span class="tag${['R','SR','VR','UR'].includes(c.seltenheit)?' r':''}">${esc(c.seltenheit)}</span>`:''}${esc(c?[c.set,c.edition].filter(Boolean).join(' · '):'')}</span></span><span class="st">${s.status==='chk'&&!s.check?'<span class="tag w">prüfen</span>':esc(st)}</span></button>`}).join(''):'<p class="mut">Noch nichts gescannt.</p>';
+    const st=s.check?'wird nachgeprüft …':{wait:'wartet …',run:'wird erkannt …',ok:'',chk:'prüfen',leer:'keine Karte',doppelt:'doppelt fotografiert – nicht gezählt',err:'Fehler'}[s.status];
+    return `<button class="it" data-s="${esc(s.id)}"><img src="${esc(s.url)}" alt="" decoding="async"><span><span class="n">${esc(c?c.name:(s.status==='err'?(s.err||'Fehler'):s.status==='doppelt'?'Doppelfoto':s.status==='leer'?'Keine Karte':'…'))}</span><br>${s.nr?`<span class="m"><b>${esc(ort(s))}</b></span><br>`:''}<span class="m">${c&&c.seltenheit?`<span class="tag${['R','SR','VR','UR'].includes(c.seltenheit)?' r':''}">${esc(c.seltenheit)}</span>`:''}${esc(c?[c.set,c.edition].filter(Boolean).join(' · '):'')}</span></span><span class="st">${s.status==='chk'&&!s.check?'<span class="tag w">prüfen</span>':esc(st)}</span></button>`}).join(''):'<p class="mut">Noch nichts gescannt.</p>';
   $('sess').textContent=recent.filter(s=>s.key).length;
   const since=[...inv.values()].reduce((a,c)=>a+(c.scans||[]).filter(x=>x.t>+LS.get('lastBackup',0)).length,0);
   $('backupWarn').classList.toggle('hide',since<100);
@@ -346,9 +346,17 @@ async function grab(v){const w=v.videoWidth||4,h=v.videoHeight||3,GH=Math.max(1,
   const g=new Float32Array(GW*GH);for(let i=0;i<g.length;i++)g[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
   const sg=new Float32Array(SW*SH),n=new Uint16Array(SW*SH);for(let y=0;y<GH;y++){const cy=Math.min(SH-1,(y*SH/GH)|0);for(let x=0;x<GW;x++){const k=cy*SW+Math.min(SW-1,(x*SW/GW)|0);sg[k]+=g[y*GW+x];n[k]++}}
   const sigv=new Uint8Array(SW*SH);for(let i=0;i<sigv.length;i++)sigv[i]=n[i]?sg[i]/n[i]:0;
-  return {g,W:GW,H:GH,sig:sigv}}
+  // Anteil dunkler Pixel (Kartenrand) gegenüber dem hellen Boxboden – fällt stark ab, wenn das Fach leer ist
+  const rb=[];for(let x=0;x<GW;x++){rb.push(g[x],g[(GH-1)*GW+x])}for(let y=0;y<GH;y++){rb.push(g[y*GW],g[y*GW+GW-1])}rb.sort((a,b)=>a-b);const bl=rb[rb.length>>1];
+  let dk=0;for(let i=0;i<g.length;i++)if(g[i]<bl*.5)dk++;
+  return {g,W:GW,H:GH,sig:sigv,dark:dk/g.length}}
 function sharpOf(f){const {g,W,H}=f;let s=0,s2=0,n=0;for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x;const l=4*g[i]-g[i-1]-g[i+1]-g[i-W]-g[i+W];s+=l;s2+=l*l;n++}const m=s/n;return s2/n-m*m}
-let fpsN=0,fpsT=0,fps=0,grabbing=false,lastMoving=true;const cardFracs=[];
+let fpsN=0,fpsT=0,fps=0,grabbing=false,lastMoving=true,goneSinceCap=true,lastCapId=null;const cardFracs=[];
+// typische Lage einer ruhig liegenden Karte (Median der letzten guten Fotos)
+const medOf=k=>{const a=cardFracs.map(o=>o[k]).sort((x,y)=>x-y);return a[a.length>>1]};
+const angD=(a,b)=>{const d=Math.abs(a-b)%Math.PI;return Math.min(d,Math.PI-d)};
+function liegtRichtig(c,sh){if(cardFracs.length<3)return true;
+  return c.frac>medOf('frac')*.75&&angD(c.ang,medOf('ang'))<.21&&Math.abs(c.cx-medOf('cx'))<.12&&Math.abs(c.cy-medOf('cy'))<.12&&sh>medOf('sh')*.4}
 // echte Bildrate der Kamera messen (nur zur Anzeige)
 function countFrames(){const v=$('v');if(!v.requestVideoFrameCallback)return;const f=()=>{if(!loopOn)return;fpsN++;const t=performance.now();if(t-fpsT>2000){fps=Math.round(fpsN*1000/(t-fpsT));fpsN=0;fpsT=t}v.requestVideoFrameCallback(f)};v.requestVideoFrameCallback(f)}
 function tick(now){
@@ -365,11 +373,12 @@ function analyse(fr,now,v){
   // Neue Karte = Bild weicht deutlich vom letzten Foto ab (auch wenn die Karte langsam reinrutscht).
   // Die gleiche Karte zweimal hintereinander: dazwischen war das Fach leer oder verdeckt -> ebenfalls deutlich anders.
   const dCap=diffN(g,lastCap);if(dCap>NEU)armed=true;
+  if(fr.dark<(cardFracs.length>=3?medOf('dark')*.4:.03))goneSinceCap=true;   // Fach war (fast) leer: nächste Karte darf dieselbe sein
   if(moving){stillSince=0;best=null}
   else{
     if(!stillSince)stillSince=now;
     if(armed){const sh=sharpOf(fr);
-      if(!best||sh>best.sh*1.03){const w=v.videoWidth,h=v.videoHeight,k=Math.min(1,1280/Math.max(w,h));bestC.width=Math.round(w*k);bestC.height=Math.round(h*k);bestC.getContext('2d').drawImage(v,0,0,bestC.width,bestC.height);best={sh,g}}}
+      if(!best||sh>best.sh*1.03){const w=v.videoWidth,h=v.videoHeight,k=Math.min(1,1280/Math.max(w,h));bestC.width=Math.round(w*k);bestC.height=Math.round(h*k);bestC.getContext('2d').drawImage(v,0,0,bestC.width,bestC.height);best={sh,g,dark:fr.dark}}}
   }
   $('badge').className='badge '+(moving?'move':'still');
   $('badgeT').textContent=(moving?'Bewegung':(armed?'ruhig':'aufgenommen – nächste Karte'))+(fps?` · ${fps} B/s`:'')+(fps&&fps<5?' – zu dunkel?':'');
@@ -378,9 +387,9 @@ function analyse(fr,now,v){
     // Nur fotografieren, wenn eine ganze Karte in normaler Größe zu sehen ist – nicht, wenn sie noch auf der Rampe hängt
     const c=cropCard(bestC,bestC.width,bestC.height);best.tried=now;
     if(!c&&cropCard.leer){armed=false;lastCap=best.g;best=null;$('badgeT').textContent='leer';return}   // nichts Dunkles/Farbiges im Fach = leer
-    const typ=cardFracs.length>=3?[...cardFracs].sort((a,b)=>a-b)[cardFracs.length>>1]:0;
-    const ok=c&&(!typ||c.frac>typ*.75);
-    if(ok||now-stillSince>2500){if(c&&ok){cardFracs.push(c.frac);if(cardFracs.length>9)cardFracs.shift()}capture(bestC,best.g,ok?c:null);best=null}
+    // Lage, Größe, Winkel und Schärfe wie bei den bisherigen Karten? Sonst hängt/rutscht sie noch (unscharf, schief, halb im Bild)
+    const ok=c&&liegtRichtig(c,best.sh);
+    if(ok||now-stillSince>2500){if(c&&ok){cardFracs.push({frac:c.frac,ang:c.ang,cx:c.cx,cy:c.cy,sh:best.sh,dark:best.dark});if(cardFracs.length>9)cardFracs.shift()}capture(bestC,best.g,ok?c:null);best=null}
     else $('badgeT').textContent='Karte noch nicht ganz im Bild …';
   }
 }
@@ -428,7 +437,7 @@ function cropCard(src,w0,h0){cropCard.leer=false;
   let ow=rw*k,oh=rh*k,rot=-rect.ang;if(ow>oh){[ow,oh]=[oh,ow];rot-=Math.PI/2}
   const sc=Math.min(1,1100/oh),o=document.createElement('canvas');o.width=Math.round(ow*sc);o.height=Math.round(oh*sc);
   const ox=o.getContext('2d');ox.fillStyle='#000';ox.fillRect(0,0,o.width,o.height);ox.translate(o.width/2,o.height/2);ox.scale(sc,sc);ox.rotate(rot);ox.drawImage(src,-cx,-cy);
-  o.frac=rw*rh/(W*H);return o;
+  o.frac=rw*rh/(W*H);o.ang=((rot%Math.PI)+Math.PI)%Math.PI;o.cx=cx/w0;o.cy=cy/h0;return o;
 }
 // Dreht ein Bild (Canvas oder Bild) um 90/180/270 Grad im Uhrzeigersinn
 function rotateCanvas(src,deg){deg=((Math.round((+deg||0)/90)*90)%360+360)%360;const w=src.width,h=src.height;if(!deg)return src;
@@ -444,7 +453,7 @@ function capture(src,g,pre){
   lastCap=g;armed=false;
   let c=pre||cropCard(src,src.width,src.height);if(!c){c=document.createElement('canvas');c.width=src.width;c.height=src.height;c.getContext('2d').drawImage(src,0,0)}
   const f=$('flash');f.classList.add('on');setTimeout(()=>f.classList.remove('on'),40);
-  const s={id:uid(),status:'wait',url:scaled(c,240).toDataURL('image/jpeg',.7),cv:c,sig:lastCap};nextSlot(s);
+  const s={id:uid(),status:'wait',url:scaled(c,240).toDataURL('image/jpeg',.7),cv:c,sig:lastCap,gone:goneSinceCap,prevId:lastCapId};goneSinceCap=false;lastCapId=s.id;nextSlot(s);
   recent.unshift(s);if(recent.length>200)recent.length=200;renderRecent();queue.push(s);pump();
 }
 /* ---------- Laufende Nummer und Box ---------- */
@@ -455,7 +464,11 @@ function nextSlot(s){const b=BX.get();s.prevBx=b;s.nr=b.nr;s.box=b.box;s.platz=b
   const n={nr:b.nr+1,box:b.box,start:b.start};if(s.platz>=b.size){n.box++;n.start=n.nr;toast(`Box ${b.box} ist voll – nächste Karte kommt in Box ${n.box}`)}
   BX.set(n);renderBox()}
 // Foto ohne Karte: Nummer zurückgeben, wenn danach noch keine weitere vergeben wurde
-function releaseSlot(s){if(s.nr&&s.prevBx&&BX.get().nr===s.nr+1){BX.set(s.prevBx);s.nr=null;renderBox()}}
+// Foto ohne echte Karte (leer oder doppelt): Nummer entfernen und alle späteren Nummern um eins nachrücken, damit Box und Platz stimmen
+async function releaseSlot(s){const n=s.nr,bx=s.box;if(!n)return;s.nr=null;s.box=null;s.platz=null;
+  for(const x of recent)if(x.nr>n){x.nr--;if(x.box===bx)x.platz--}
+  for(const c of [...inv.values()]){let ch=false;const sc=(c.scans||[]).map(y=>{if(y.nr>n){ch=true;return {...y,nr:y.nr-1,platz:y.box===bx?y.platz-1:y.platz}}return y});if(ch)await put({...c,scans:sc})}
+  const b=BX.get();BX.set({nr:b.nr-1,box:b.box,start:b.start>n?b.start-1:b.start});renderBox();renderAllViews()}
 function renderBox(){const b=BX.get();$('boxInfo').innerHTML=`Nächste Karte: <b>Nr. ${b.nr}</b> · Box ${b.box}, Platz ${b.nr-b.start+1} von ${b.size}`}
 const ort=x=>x&&x.nr?`Box ${x.box}, Platz ${x.platz} (Nr. ${x.nr})`:'';
 const scanOf=s=>({id:s.id,t:Date.now(),...(s.nr?{nr:s.nr,box:s.box,platz:s.platz}:{})});
@@ -493,6 +506,10 @@ async function work(s){
     const r=await callClaude(mode==='genau'?MODELS.sonnet:MODELS.haiku,s.b64);
     if(r.leer||!r.name){s.status='leer';releaseSlot(s);if(s.sig)emptySigs.push(s.sig);renderRecent();return}
     applyRef(r);sameAsCollection(r,inv.values());
+    // Doppelfoto? Gleiche Karte wie das Foto direkt davor, ohne dass das Fach dazwischen leer war
+    if(!s.gone&&s.prevId){const p=recent.find(x=>x.id===s.prevId);
+      for(let i=0;p&&['wait','run'].includes(p.status)&&i<75;i++)await new Promise(ok=>setTimeout(ok,200));
+      if(p&&p.key&&p.key===keyOf(baseOf(r))){s.status='doppelt';await releaseSlot(s);renderRecent();return}}
     const recheck=mode==='spar'&&unsure(r);
     if(+r.drehung){try{if(s.cv)s.cv=rotateCanvas(s.cv,r.drehung);s.url=await rotateDataURL(s.url,r.drehung)}catch(e){}}
     // sofort zählen und piepen; unsichere Karten prüft Sonnet danach im Hintergrund nach
@@ -562,7 +579,7 @@ $('frm').onsubmit=async e=>{e.preventDefault();const old=inv.get(edKey);if(!old)
     recent.forEach(s=>{if(s.key===edKey&&(!edScan||s===edScan))s.key=nk})}
   if(edScan&&edScan.status==='chk')edScan.status='ok';closeEd();renderAllViews();toast('Gespeichert')};
 $('dDel').onclick=async()=>{const old=inv.get(edKey);if(!old)return;
-  if(edScan){const rest=(old.scans||[]).filter(x=>x.id!==edScan.id);if(rest.length)await put({...old,scans:rest});else await del(edKey);edScan.key=null;edScan.status='leer'}
+  if(edScan){const rest=(old.scans||[]).filter(x=>x.id!==edScan.id);if(rest.length)await put({...old,scans:rest});else await del(edKey);edScan.key=null;edScan.status='leer';await releaseSlot(edScan)}
   else{await del(edKey);recent.forEach(s=>{if(s.key===edKey){s.key=null;s.status='leer'}})}
   closeEd();renderAllViews();toast('Gelöscht')};
 
