@@ -77,6 +77,7 @@ label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
       <option value="spar">Sparsam: Haiku liest, unsichere Karten prüft Sonnet</option>
       <option value="genau">Genau: jede Karte mit Sonnet (ca. 20-mal teurer)</option>
     </select></label>
+    <label>Karten pro Box<input id="boxSize" type="number" min="1" inputmode="numeric" placeholder="100"></label>
     <div class="acts"><button class="pri" id="saveKey">Speichern</button><button id="cancelSetup">Abbrechen</button></div>
   </section>
 
@@ -93,8 +94,10 @@ label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
       <button class="pri" id="start">Kamera starten</button>
       <button id="snap" disabled>Jetzt aufnehmen</button>
       <button id="torch" class="hide">Licht</button>
+      <button id="newBox">Neue Box beginnen</button>
       <button id="cfg">Einstellungen</button>
     </div>
+    <p class="small" id="boxInfo" style="margin:8px 0 0"></p>
     <p class="small mut" id="hint">Karte einlegen und kurz liegen lassen (eine halbe Sekunde reicht). Beim Foto blitzt der Bildschirm kurz weiß, es piept, sobald die Karte erkannt und gezählt ist. Dann die Klappe antippen und die nächste Karte einlegen.</p>
   </section>
 
@@ -132,7 +135,7 @@ label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
     </div>
     <label class="btn" style="width:max-content">Sicherung laden<input id="imp" type="file" accept=".json,application/json" class="hide"></label>
     <p class="small mut">„Sicherung laden“ fügt eine Datei zu dieser Sammlung hinzu, z. B. nach einem Handywechsel.</p>
-    <div style="border-top:1px solid var(--line);padding-top:14px;display:grid;gap:8px"><button id="wipe" style="width:max-content;color:var(--acc)">Alle Karten auf diesem Handy löschen</button><p class="small mut" id="wipeMsg" style="margin:0">Löscht alle gescannten Karten und Bilder in dieser App. Der API-Schlüssel und die Einstellungen bleiben erhalten. Das Kartenarchiv in Claude ist nicht betroffen.</p></div>
+    <div style="border-top:1px solid var(--line);padding-top:14px;display:grid;gap:8px"><button id="wipe" style="width:max-content;color:var(--acc)">Alle Karten auf diesem Handy löschen</button><p class="small mut" id="wipeMsg" style="margin:0">Löscht alle gescannten Karten und Bilder in dieser App. Die Nummerierung beginnt wieder bei Nr. 1 in Box 1. Der API-Schlüssel und die Einstellungen bleiben erhalten. Das Kartenarchiv in Claude ist nicht betroffen.</p></div>
   </section>
 </div>
 
@@ -272,7 +275,7 @@ function renderRecentNow(){
   $('recent').innerHTML=recent.length?recent.slice(0,30).map(s=>{
     const c=s.key&&inv.get(s.key);
     const st=s.check?'wird nachgeprüft …':{wait:'wartet …',run:'wird erkannt …',ok:'',chk:'prüfen',leer:'keine Karte',err:'Fehler'}[s.status];
-    return `<button class="it" data-s="${esc(s.id)}"><img src="${esc(s.url)}" alt="" decoding="async"><span><span class="n">${esc(c?c.name:(s.status==='err'?(s.err||'Fehler'):'…'))}</span><br><span class="m">${c&&c.seltenheit?`<span class="tag${['R','SR','VR','UR'].includes(c.seltenheit)?' r':''}">${esc(c.seltenheit)}</span>`:''}${esc(c?[c.set,c.edition].filter(Boolean).join(' · '):'')}</span></span><span class="st">${s.status==='chk'&&!s.check?'<span class="tag w">prüfen</span>':esc(st)}</span></button>`}).join(''):'<p class="mut">Noch nichts gescannt.</p>';
+    return `<button class="it" data-s="${esc(s.id)}"><img src="${esc(s.url)}" alt="" decoding="async"><span><span class="n">${esc(c?c.name:(s.status==='err'?(s.err||'Fehler'):'…'))}</span><br>${s.nr?`<span class="m"><b>${esc(ort(s))}</b></span><br>`:''}<span class="m">${c&&c.seltenheit?`<span class="tag${['R','SR','VR','UR'].includes(c.seltenheit)?' r':''}">${esc(c.seltenheit)}</span>`:''}${esc(c?[c.set,c.edition].filter(Boolean).join(' · '):'')}</span></span><span class="st">${s.status==='chk'&&!s.check?'<span class="tag w">prüfen</span>':esc(st)}</span></button>`}).join(''):'<p class="mut">Noch nichts gescannt.</p>';
   $('sess').textContent=recent.filter(s=>s.key).length;
   const since=[...inv.values()].reduce((a,c)=>a+(c.scans||[]).filter(x=>x.t>+LS.get('lastBackup',0)).length,0);
   $('backupWarn').classList.toggle('hide',since<100);
@@ -281,8 +284,9 @@ function renderRecentNow(){
 function renderAll(){
   const all=[...inv.values()];const q=$('q').value.trim().toLowerCase();
   $('nTot').textContent=all.reduce((a,c)=>a+(c.scans||[]).length,0);$('nUni').textContent=all.length;$('nChk').textContent=all.filter(c=>!c.geprueft).length;
-  const l=all.filter(c=>!q||[c.name,c.set,c.typ,c.seltenheit].join(' ').toLowerCase().includes(q)).sort((a,b)=>a.name.localeCompare(b.name,'de')).slice(0,300);
-  $('all').innerHTML=l.map(c=>`<button class="it" data-k="${esc(c.key)}"><img src="${esc(c.bild||'')}" alt=""><span><span class="n">${esc(c.name)}</span><br><span class="m">${c.seltenheit?`<span class="tag">${esc(c.seltenheit)}</span>`:''}${c.geprueft?'':'<span class="tag w">prüfen</span>'}${esc([c.set,c.edition,c.typ].filter(Boolean).join(' · '))}</span></span><span class="st" style="font:800 18px Archivo">${(c.scans||[]).length}×</span></button>`).join('')||'<p class="mut">Noch keine Karten.</p>';
+  const qb=q.match(/^box\s*(\d+)$/);
+  const l=all.filter(c=>!q||(qb?(c.scans||[]).some(x=>x.box===+qb[1]):[c.name,c.set,c.typ,c.seltenheit].join(' ').toLowerCase().includes(q))).sort((a,b)=>a.name.localeCompare(b.name,'de')).slice(0,300);
+  $('all').innerHTML=l.map(c=>`<button class="it" data-k="${esc(c.key)}"><img src="${esc(c.bild||'')}" alt=""><span><span class="n">${esc(c.name)}</span><br><span class="m">${c.seltenheit?`<span class="tag">${esc(c.seltenheit)}</span>`:''}${c.geprueft?'':'<span class="tag w">prüfen</span>'}${esc([c.set,c.edition,c.typ].filter(Boolean).join(' · '))}</span>${(c.scans||[]).some(x=>x.nr)?`<br><span class="m">${esc((c.scans||[]).filter(x=>x.nr).map(x=>'Box '+x.box+' Pl. '+x.platz).join(' · '))}</span>`:''}</span><span class="st" style="font:800 18px Archivo">${(c.scans||[]).length}×</span></button>`).join('')||'<p class="mut">Noch keine Karten.</p>';
   const lb=+LS.get('lastBackup',0);$('lastBackup').textContent=lb?'Letzte Sicherung: '+new Date(lb).toLocaleString('de-DE'):'Noch keine Sicherung erstellt.';
 }
 function renderSets(){$('sets').innerHTML=setRowsHTML(setStats([...inv.values()],c=>(c.scans||[]).length,sizes),esc)}
@@ -418,9 +422,22 @@ function capture(src,g,pre){
   lastCap=g;armed=false;
   let c=pre||cropCard(src,src.width,src.height);if(!c){c=document.createElement('canvas');c.width=src.width;c.height=src.height;c.getContext('2d').drawImage(src,0,0)}
   const f=$('flash');f.classList.add('on');setTimeout(()=>f.classList.remove('on'),40);
-  const s={id:uid(),status:'wait',url:scaled(c,240).toDataURL('image/jpeg',.7),cv:c,sig:lastCap};
+  const s={id:uid(),status:'wait',url:scaled(c,240).toDataURL('image/jpeg',.7),cv:c,sig:lastCap};nextSlot(s);
   recent.unshift(s);if(recent.length>200)recent.length=200;renderRecent();queue.push(s);pump();
 }
+/* ---------- Laufende Nummer und Box ---------- */
+// Jede fotografierte Karte bekommt beim Foto eine laufende Nummer (Reihenfolge, in der sie in die Box fällt).
+const BX={get:()=>({nr:+LS.get('nextNr',1)||1,box:+LS.get('boxNr',1)||1,start:+LS.get('boxStart',1)||1,size:+LS.get('boxSize',100)||100}),
+  set:o=>{LS.set('nextNr',o.nr);LS.set('boxNr',o.box);LS.set('boxStart',o.start)}};
+function nextSlot(s){const b=BX.get();s.prevBx=b;s.nr=b.nr;s.box=b.box;s.platz=b.nr-b.start+1;
+  const n={nr:b.nr+1,box:b.box,start:b.start};if(s.platz>=b.size){n.box++;n.start=n.nr;toast(`Box ${b.box} ist voll – nächste Karte kommt in Box ${n.box}`)}
+  BX.set(n);renderBox()}
+// Foto ohne Karte: Nummer zurückgeben, wenn danach noch keine weitere vergeben wurde
+function releaseSlot(s){if(s.nr&&s.prevBx&&BX.get().nr===s.nr+1){BX.set(s.prevBx);s.nr=null;renderBox()}}
+function renderBox(){const b=BX.get();$('boxInfo').innerHTML=`Nächste Karte: <b>Nr. ${b.nr}</b> · Box ${b.box}, Platz ${b.nr-b.start+1} von ${b.size}`}
+const ort=x=>x&&x.nr?`Box ${x.box}, Platz ${x.platz} (Nr. ${x.nr})`:'';
+const scanOf=s=>({id:s.id,t:Date.now(),...(s.nr?{nr:s.nr,box:s.box,platz:s.platz}:{})});
+$('newBox').onclick=()=>{const b=BX.get();if(b.nr===b.start){toast(`Box ${b.box} ist noch leer`);return}BX.set({nr:b.nr,box:b.box+1,start:b.nr});renderBox();toast(`Box ${b.box+1} begonnen`)};
 /* ---------- Erkennung über die Anthropic-API ---------- */
 const queue=[];let running=0;
 const PROMPT=`Das Foto zeigt von oben (evtl. gedreht, evtl. in einer glänzenden Schutzhülle, evtl. schräg) eine Karte des Star Trek Customizable Card Game von Decipher (1994–2007, 1. oder 2. Edition) in einem Scanner – oder den leeren Scanner ohne Karte.
@@ -452,7 +469,7 @@ async function work(s){
     if(!s.b64&&s.cv){s.b64=(await jpegURL(scaled(s.cv,900),.82)).split(',')[1]}
     const mode=LS.get('mode','spar');
     const r=await callClaude(mode==='genau'?MODELS.sonnet:MODELS.haiku,s.b64);
-    if(r.leer||!r.name){s.status='leer';if(s.sig)emptySigs.push(s.sig);renderRecent();return}
+    if(r.leer||!r.name){s.status='leer';releaseSlot(s);if(s.sig)emptySigs.push(s.sig);renderRecent();return}
     applyRef(r);sameAsCollection(r,inv.values());
     const recheck=mode==='spar'&&unsure(r);
     if(+r.drehung){try{if(s.cv)s.cv=rotateCanvas(s.cv,r.drehung);s.url=await rotateDataURL(s.url,r.drehung)}catch(e){}}
@@ -460,7 +477,7 @@ async function work(s){
     await addScan(s,r,!unsure(r));s.status=unsure(r)?'chk':'ok';if(recheck)s.check=true;beep();renderAllViews();
     if(recheck){
       try{const r2=await callClaude(MODELS.sonnet,s.b64);
-        if(r2&&r2.leer){await removeScan(s);s.status='leer'}
+        if(r2&&r2.leer){await removeScan(s);s.status='leer';releaseSlot(s)}
         else if(r2&&r2.name){applyRef(r2);sameAsCollection(r2,inv.values());await moveScan(s,r2,!unsure(r2));s.status=unsure(r2)?'chk':'ok'}
       }catch(e){}
       s.check=false;
@@ -479,7 +496,7 @@ async function removeScan(s){const old=inv.get(s.key);if(!old)return;const rest=
 async function moveScan(s,r2,sure2){
   const b=baseOf(r2),k2=keyOf(b);const old=inv.get(s.key);
   if(k2===s.key){if(old)await put({...old,geprueft:sure2&&(old.scans||[]).length===1?true:old.geprueft&&sure2});return}
-  const mv=old?(old.scans||[]).filter(x=>x.id===s.id):[{id:s.id,t:Date.now()}];
+  const mv=old?(old.scans||[]).filter(x=>x.id===s.id):[scanOf(s)];
   await removeScan(s);
   const tgt=inv.get(k2);
   if(tgt)await put({...tgt,scans:[...(tgt.scans||[]),...mv],geprueft:tgt.geprueft&&sure2});
@@ -491,7 +508,7 @@ async function thumb(url,w=220,q=.7){const im=new Image();im.src=url;await im.de
 async function addScan(s,r,sure){
   const ed0=String(r.edition||'?').trim();const base={name:String(r.name).trim(),set:setName(r.set,ed0),edition:ed0,seltenheit:String(r.seltenheit||'?').trim().toUpperCase(),typ:String(r.typ||'').trim(),zugehoerigkeit:String(r.zugehoerigkeit||'').trim()};
   const key=keyOf(base);const ex=inv.get(key);
-  const c=ex?{...ex,scans:[...(ex.scans||[]),{id:s.id,t:Date.now()}],geprueft:ex.geprueft&&sure}:{...base,key,scans:[{id:s.id,t:Date.now()}],bild:s.cv?await jpegURL(scaled(s.cv,300),.72):await thumb(s.url),geprueft:sure,notiz:r.hinweis||''};
+  const c=ex?{...ex,scans:[...(ex.scans||[]),scanOf(s)],geprueft:ex.geprueft&&sure}:{...base,key,scans:[scanOf(s)],bild:s.cv?await jpegURL(scaled(s.cv,300),.72):await thumb(s.url),geprueft:sure,notiz:r.hinweis||''};
   s.key=key;await put(c);if(!ex)await putBig(key,s.cv?await jpegURL(scaled(s.cv,1200),.86):await thumb(s.url,900,.86));
 }
 
@@ -499,7 +516,8 @@ async function addScan(s,r,sure){
 let edScan=null,edKey=null;
 function openEd(key,scan){const c=inv.get(key);if(!c)return;edKey=key;edScan=scan;
   $('dT').textContent=scan?'Scan korrigieren':'Karte bearbeiten';$('dImg').src=scan?scan.url:(c.bild||'');
-  $('dInfo').textContent=scan?'Änderungen gelten nur für diesen einen Scan.':`${(c.scans||[]).length}× in der Sammlung. Änderungen gelten für alle.`;
+  const orte=(c.scans||[]).filter(x=>x.nr).map(ort);
+  $('dInfo').textContent=(scan?(scan.nr?ort(scan)+'. ':'')+'Änderungen gelten nur für diesen einen Scan.':`${(c.scans||[]).length}× in der Sammlung. Änderungen gelten für alle.`)+(!scan&&orte.length?' Liegt in: '+orte.join('; '):'');
   $('eName').value=c.name;$('eSet').value=c.set||'';$('eEd').value=['1E','2E'].includes(c.edition)?c.edition:'?';$('eRar').value=c.seltenheit||'';$('eTyp').value=c.typ||'';$('eNote').value=c.notiz||'';
   $('dDel').textContent=scan?'Diesen Scan löschen':'Karte ganz löschen';$('dlg').classList.add('on')}
 const closeEd=()=>$('dlg').classList.remove('on');
@@ -538,7 +556,7 @@ if(navigator.canShare&&navigator.canShare({files:[new File(['x'],'x.json',{type:
 $('share').onclick=async()=>{try{await navigator.share({files:[new File([await backupJSON(false)],`kartensicherung_${stamp()}.json`,{type:'application/json'})],title:'Kartensicherung'});LS.set('lastBackup',Date.now());renderAll()}catch(e){}};
 $('expAll').onclick=async()=>{toast('Wird erstellt …');dl(`kartensicherung_komplett_${stamp()}.json`,await backupJSON(true),'application/json');LS.set('lastBackup',Date.now());renderAll()};
 $('csv').onclick=()=>{const q=v=>{v=String(v??'');return /[;"\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
-  const rows=[['Name','Set','Edition','Seltenheit','Typ','Zugehörigkeit','Anzahl','Notiz','Geprüft'],...[...inv.values()].sort((a,b)=>a.name.localeCompare(b.name,'de')).map(c=>[c.name,c.set,c.edition,c.seltenheit,c.typ,c.zugehoerigkeit,(c.scans||[]).length,c.notiz,c.geprueft?'ja':'nein'])];
+  const rows=[['Name','Set','Edition','Seltenheit','Typ','Zugehörigkeit','Anzahl','Fundort (Box/Platz, Nr.)','Notiz','Geprüft'],...[...inv.values()].sort((a,b)=>a.name.localeCompare(b.name,'de')).map(c=>[c.name,c.set,c.edition,c.seltenheit,c.typ,c.zugehoerigkeit,(c.scans||[]).length,(c.scans||[]).filter(x=>x.nr).map(x=>`Box ${x.box}/${x.platz} (Nr. ${x.nr})`).join('; '),c.notiz,c.geprueft?'ja':'nein'])];
   dl(`kartensammlung_${stamp()}.csv`,'﻿'+rows.map(r=>r.map(q).join(';')).join('\n'),'text/csv')};
 $('imp').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
   try{const d=JSON.parse(await f.text());if(d.format!=='kartenscanner-v1'||!Array.isArray(d.karten))throw new Error('Keine Kartensicherung');
@@ -546,15 +564,17 @@ $('imp').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)re
       if(ex){const ids=new Set((ex.scans||[]).map(x=>x.id));const add=(k.scans||[]).filter(x=>!ids.has(x.id));n+=add.length;if(add.length)await put({...ex,scans:[...ex.scans,...add]})}
       else{n+=(k.scans||[]).length;const {gross,...rest}=k;await put({...rest,key})}
       if(typeof k.gross==='string'&&k.gross.startsWith('data:image/')&&!(await getBig(key)))await putBig(key,k.gross)}
+    {let mx=0,mb=0;for(const c of inv.values())for(const x of c.scans||[])if(x.nr){if(x.nr>mx){mx=x.nr;mb=x.box}}
+      const b=BX.get();if(mx>=b.nr){let st=mx;for(const c of inv.values())for(const x of c.scans||[])if(x.box===mb&&x.nr<st)st=x.nr;BX.set({nr:mx+1,box:mb,start:st});if(mx+1-st>=b.size)BX.set({nr:mx+1,box:mb+1,start:mx+1});renderBox()}}
     renderAllViews();renderAll();toast(`${n} Karten übernommen`)}catch(err){toast('Import fehlgeschlagen: '+err.message)}};
 
 /* ---------- Alles löschen (mit Rückfrage) ---------- */
 $('wipe').onclick=async()=>{const b=$('wipe');
   if(!b.dataset.sure){b.dataset.sure='1';b.textContent=`Ja, alle ${[...inv.values()].reduce((a,c)=>a+(c.scans||[]).length,0)} Karten löschen`;$('wipeMsg').textContent='Wirklich? Das lässt sich nicht rückgängig machen. Nochmal tippen zum Löschen.';
-    clearTimeout(b._t);b._t=setTimeout(()=>{delete b.dataset.sure;b.textContent='Alle Karten auf diesem Handy löschen';$('wipeMsg').textContent='Löscht alle gescannten Karten und Bilder in dieser App. Der API-Schlüssel und die Einstellungen bleiben erhalten. Das Kartenarchiv in Claude ist nicht betroffen.'},8000);return}
+    clearTimeout(b._t);b._t=setTimeout(()=>{delete b.dataset.sure;b.textContent='Alle Karten auf diesem Handy löschen';$('wipeMsg').textContent='Löscht alle gescannten Karten und Bilder in dieser App. Die Nummerierung beginnt wieder bei Nr. 1 in Box 1. Der API-Schlüssel und die Einstellungen bleiben erhalten. Das Kartenarchiv in Claude ist nicht betroffen.'},8000);return}
   clearTimeout(b._t);delete b.dataset.sure;
   try{await new Promise((ok,no)=>{const t=idb.transaction(['karten','bilder'],'readwrite');t.objectStore('karten').clear();t.objectStore('bilder').clear();t.oncomplete=ok;t.onerror=()=>no(t.error)});
-    inv=new Map();recent=[];queue.length=0;emptySigs=[];lastCap=null;LS.set('lastBackup',0);
+    inv=new Map();recent=[];queue.length=0;emptySigs=[];lastCap=null;LS.set('lastBackup',0);BX.set({nr:1,box:1,start:1});renderBox();
     b.textContent='Alle Karten auf diesem Handy löschen';$('wipeMsg').textContent='Alles gelöscht. Du kannst neu anfangen.';renderAllViews();renderAll();toast('Alle Karten gelöscht')}
   catch(e){$('wipeMsg').textContent='Löschen fehlgeschlagen: '+e.message}};
 
@@ -562,10 +582,10 @@ $('wipe').onclick=async()=>{const b=$('wipe');
 $('start').onclick=()=>{if(stream)stopCam();else{if(!LS.get('apiKey','')){showSetup();return}startCam()}};
 $('snap').onclick=()=>{if(stream)capture(null,null)};
 $('torch').onclick=async()=>{try{torchOn=!torchOn;await track.applyConstraints({advanced:[{torch:torchOn}]})}catch(e){toast('Licht nicht verfügbar')}};
-function showSetup(){$('setup').classList.remove('hide');$('scanner').classList.add('hide');$('key').value=LS.get('apiKey','');$('mode').value=LS.get('mode','spar')}
+function showSetup(){$('setup').classList.remove('hide');$('scanner').classList.add('hide');$('key').value=LS.get('apiKey','');$('mode').value=LS.get('mode','spar');$('boxSize').value=LS.get('boxSize',100)}
 $('cfg').onclick=showSetup;
 $('cancelSetup').onclick=()=>{$('setup').classList.add('hide');$('scanner').classList.remove('hide')};
-$('saveKey').onclick=()=>{const k=$('key').value.trim();if(!k.startsWith('sk-')){toast('Der Schlüssel beginnt mit „sk-“');return}LS.set('apiKey',k);LS.set('mode',$('mode').value);$('setup').classList.add('hide');$('scanner').classList.remove('hide');toast('Gespeichert')};
+$('saveKey').onclick=()=>{const k=$('key').value.trim();if(!k.startsWith('sk-')){toast('Der Schlüssel beginnt mit „sk-“');return}LS.set('apiKey',k);LS.set('mode',$('mode').value);{const n=parseInt($('boxSize').value);if(n>0)LS.set('boxSize',n)}renderBox();$('setup').classList.add('hide');$('scanner').classList.remove('hide');toast('Gespeichert')};
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));['tRecent','tSets','tAll','tBackup'].forEach(id=>$(id).classList.toggle('hide',id!==b.dataset.t));if(b.dataset.t!=='tRecent')renderAll();if(b.dataset.t==='tSets')renderSets()});
 $('q').addEventListener('input',renderAll);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeEd();$('lb').classList.remove('on')}});
@@ -574,7 +594,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeEd();$('lb').c
   try{idb=await openDB();await loadAll()}catch(e){toast('Speicher nicht verfügbar: '+e.message)}
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   if(!LS.get('apiKey',''))showSetup();
-  renderRecent();
+  renderRecent();renderBox();
 })();
 }
 </script>
