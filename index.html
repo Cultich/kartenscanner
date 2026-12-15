@@ -98,6 +98,7 @@ label{display:grid;gap:4px;font-size:14px;color:var(--mut)}
     <div class="acts" style="margin-top:12px">
       <button class="pri" id="start">Kamera starten</button>
       <button id="snap" disabled>Jetzt aufnehmen</button>
+      <label class="btn" id="filesBtn" style="cursor:pointer;display:inline-flex;align-items:center">Scanner-Bilder laden<input type="file" id="files" accept="image/*" multiple hidden></label>
       <button id="torch" class="hide">Licht</button>
       <button id="newBox">Neue Box beginnen</button>
       <button id="cfg">Einstellungen</button>
@@ -622,6 +623,24 @@ $('wipe').onclick=async()=>{const b=$('wipe');
 /* ---------- Bedienung ---------- */
 $('start').onclick=()=>{if(stream)stopCam();else{if(!LS.get('apiKey','')){showSetup();return}startCam()}};
 $('snap').onclick=()=>{if(stream)capture(null,null)};
+/* ---------- Bilder vom Dokumentenscanner (z. B. Canon DR-C230) ---------- */
+// Reihenfolge = Dateiname (scan_001, scan_002 …) = Reihenfolge im Ausgabefach, also passend zu Box und Platz
+$('files').onchange=async e=>{
+  const fs=[...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));e.target.value='';if(!fs.length)return;
+  toast(`${fs.length} Bilder werden eingelesen …`);let n=0;
+  for(const f of fs){
+    try{let bm;try{bm=await createImageBitmap(f,{imageOrientation:'from-image'})}catch(x){bm=await createImageBitmap(f)}
+      const k=Math.min(1,1600/Math.max(bm.width,bm.height)),cv=document.createElement('canvas');cv.width=Math.round(bm.width*k);cv.height=Math.round(bm.height*k);
+      cv.getContext('2d').drawImage(bm,0,0,cv.width,cv.height);bm.close?.();
+      // Scanner schneidet meist schon zu; sonst wie bei der Kamera ausschneiden
+      let c=cropCard(cv,cv.width,cv.height);if(!c){const sc=Math.min(1,1100/Math.max(cv.width,cv.height));c=scaled(cv,Math.round(Math.max(cv.width,cv.height)*sc))}
+      const s={id:uid(),status:'wait',url:scaled(c,240).toDataURL('image/jpeg',.7),cv:c,gone:true,datei:f.name};nextSlot(s);
+      recent.unshift(s);if(recent.length>200)recent.length=200;queue.push(s);n++;
+      if(n%5===0){renderRecent();pump();await new Promise(r=>setTimeout(r,0))}
+    }catch(err){toast(`${f.name}: kein lesbares Bild`)}
+  }
+  renderRecent();pump();toast(`${n} Bilder in der Warteschlange`);
+};
 $('torch').onclick=async()=>{try{torchOn=!torchOn;await track.applyConstraints({advanced:[{torch:torchOn}]})}catch(e){toast('Licht nicht verfügbar')}};
 function showSetup(){$('setup').classList.remove('hide');$('scanner').classList.add('hide');$('key').value=LS.get('apiKey','');$('mode').value=LS.get('mode','spar');$('boxSize').value=LS.get('boxSize',100);$('res').value=LS.get('res','1280');{const m=GM.pick?GM.t[GM.pick]:[];const ms=m.length?Math.round([...m].sort((a,b)=>a-b)[m.length>>1]):null;$('diag').textContent=fps?`Technik: Kamera liefert ${fps} Bilder/s · Auswertung „${GM.pick||'wird gemessen'}“${ms!=null?' · '+ms+' ms pro Bild':''}`:''}}
 $('cfg').onclick=showSetup;
