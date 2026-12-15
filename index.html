@@ -281,7 +281,7 @@ function renderRecentNow(){
     const c=s.key&&inv.get(s.key);
     const st=s.check?'wird nachgeprüft …':{wait:'wartet …',run:'wird erkannt …',ok:'',chk:'prüfen',leer:'keine Karte',doppelt:'doppelt fotografiert – nicht gezählt',err:'Fehler'}[s.status];
     return `<button class="it" data-s="${esc(s.id)}"><img src="${esc(s.url)}" alt="" decoding="async"><span><span class="n">${esc(c?c.name:(s.status==='err'?(s.err||'Fehler'):s.status==='doppelt'?'Doppelfoto':s.status==='leer'?'Keine Karte':'…'))}</span><br>${s.nr?`<span class="m"><b>${esc(ort(s))}</b></span><br>`:''}<span class="m">${c&&c.seltenheit?`<span class="tag${['R','SR','VR','UR'].includes(c.seltenheit)?' r':''}">${esc(c.seltenheit)}</span>`:''}${esc(c?[c.set,c.edition].filter(Boolean).join(' · '):'')}</span></span><span class="st">${s.status==='chk'&&!s.check?'<span class="tag w">prüfen</span>':esc(st)}</span></button>`}).join(''):'<p class="mut">Noch nichts gescannt.</p>';
-  $('sess').textContent=recent.filter(s=>s.key).length;
+  {const done=recent.filter(s=>s.key).length,open=recent.filter(s=>['wait','run'].includes(s.status)).length;$('sess').textContent=done+(open?` +${open}`:'')}
   const since=[...inv.values()].reduce((a,c)=>a+(c.scans||[]).filter(x=>x.t>+LS.get('lastBackup',0)).length,0);
   $('backupWarn').classList.toggle('hide',since<100);
   $('backupWarn').textContent=`${since} Karten seit der letzten Sicherung. Bitte unter „Sicherung“ exportieren und im Kartenarchiv importieren.`;
@@ -507,13 +507,15 @@ async function work(s){
     if(r.leer||!r.name){s.status='leer';releaseSlot(s);if(s.sig)emptySigs.push(s.sig);renderRecent();return}
     applyRef(r);sameAsCollection(r,inv.values());
     // Doppelfoto? Gleiche Karte wie das Foto direkt davor, ohne dass das Fach dazwischen leer war
+    // (ohne zu warten: ist das vorige Foto noch nicht erkannt, prüft es selbst danach seinen Nachfolger)
     if(!s.gone&&s.prevId){const p=recent.find(x=>x.id===s.prevId);
-      for(let i=0;p&&['wait','run'].includes(p.status)&&i<75;i++)await new Promise(ok=>setTimeout(ok,200));
       if(p&&p.key&&p.key===keyOf(baseOf(r))){s.status='doppelt';await releaseSlot(s);renderRecent();return}}
     const recheck=mode==='spar'&&unsure(r);
     if(+r.drehung){try{if(s.cv)s.cv=rotateCanvas(s.cv,r.drehung);s.url=await rotateDataURL(s.url,r.drehung)}catch(e){}}
     // sofort zählen und piepen; unsichere Karten prüft Sonnet danach im Hintergrund nach
     await addScan(s,r,!unsure(r));s.status=unsure(r)?'chk':'ok';if(recheck)s.check=true;beep();renderAllViews();
+    // Nachfolger schon fertig erkannt und dieselbe Karte? Dann war er ein Doppelfoto
+    {const n=recent.find(x=>x.prevId===s.id);if(n&&!n.gone&&n.key&&n.key===s.key&&['ok','chk'].includes(n.status)){await removeScan(n);n.key=null;n.status='doppelt';await releaseSlot(n);renderAllViews()}}
     if(recheck){
       try{const r2=await callClaude(MODELS.sonnet,s.b64);
         if(r2&&r2.leer){await removeScan(s);s.status='leer';releaseSlot(s)}
